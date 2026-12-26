@@ -345,7 +345,29 @@ const SUPABASE_PUBLISHABLE_KEY="sb_publishable_vAcM08MB_92IZKLIgCwVvg_vjuZ11UD";
 const recoveryHash=new URLSearchParams(location.hash.slice(1));
 const recoveryQuery=new URLSearchParams(location.search);
 const recoveryLink=recoveryHash.get("type")==="recovery"||recoveryQuery.get("type")==="recovery"||recoveryQuery.has("code")||recoveryHash.has("error")||recoveryQuery.has("error")||recoveryHash.has("error_code")||recoveryQuery.has("error_code");
-const authClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
+// Keep recovery credentials separate from ordinary login and from other tabs.
+const recoveryMarkerKey="attendo-recovery-v2";
+let recoveryStorage=null, recoveryRestore=null;
+try{
+ recoveryStorage=window.sessionStorage;
+ const saved=JSON.parse(recoveryStorage.getItem(recoveryMarkerKey)||"null");
+ if(!recoveryLink&&saved&&typeof saved.userId==="string"&&/^attendo-recovery-[a-f0-9-]+$/.test(saved.key))recoveryRestore=saved;
+ if(recoveryLink&&saved&&/^attendo-recovery-[a-f0-9-]+$/.test(saved.key)){
+  for(const key of [saved.key,saved.key+"-code-verifier",saved.key+"-user"])recoveryStorage.removeItem(key);
+  recoveryStorage.removeItem(recoveryMarkerKey);
+ }
+}catch{recoveryStorage=null;recoveryRestore=null;}
+const recoveryMode=recoveryLink||!!recoveryRestore;
+const recoveryStorageKey=recoveryMode?(recoveryRestore?.key||"attendo-recovery-"+crypto.randomUUID()):null;
+const authClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY,recoveryMode?{
+ auth:{storageKey:recoveryStorageKey,persistSession:!!recoveryStorage,...(recoveryStorage?{storage:recoveryStorage}:{})}
+}:undefined);
+function rememberRecovery(userId){
+ try{recoveryStorage?.setItem(recoveryMarkerKey,JSON.stringify({key:recoveryStorageKey,userId}));}catch{}
+}
+function forgetRecovery(){
+ try{recoveryStorage?.removeItem(recoveryMarkerKey);}catch{}
+}
 const authGate=document.getElementById("authGate");
 const authResult=document.getElementById("authResult");
 const authForm=document.getElementById("authForm");
@@ -380,22 +402,25 @@ function cleanRecoveryUrl(){
 }
 function recoveryFailed(message){
  showRecovery();clearTimeout(recoveryTimer);
- recoveryUserId=null;recoveryForm.reset();recoveryForm.hidden=true;
+ recoveryUserId=null;forgetRecovery();recoveryForm.reset();recoveryForm.hidden=true;
  recoverySubmit.disabled=true;recoveryReturn.disabled=false;
  recoveryDescription.textContent="비밀번호 복구를 완료할 수 없습니다.";
  recoveryMessage.textContent=message;
 }
-if(recoveryLink)showRecovery();
+function acceptRecovery(userId){
+ clearTimeout(recoveryTimer);showRecovery();
+ recoveryUserId=userId;recoverySaved=false;rememberRecovery(userId);cleanRecoveryUrl();
+ recoveryTitle.textContent="새 비밀번호 설정";
+ recoveryDescription.textContent="새 비밀번호를 두 번 입력해 주세요.";
+ recoveryMessage.textContent="";recoveryForm.hidden=false;
+ recoverySubmit.disabled=false;recoveryReturn.disabled=false;
+}
+if(recoveryMode)showRecovery();
 // Keep this listener synchronous: calling Supabase again inside it can
 // block the SDK's auth lock. Network calls happen only in form handlers.
 authClient.auth.onAuthStateChange((event,session)=>{
  if(recoveryLink&&recoveryActive&&event==="PASSWORD_RECOVERY"&&session?.user?.id){
-  clearTimeout(recoveryTimer);showRecovery();
-  recoveryUserId=session.user.id;recoverySaved=false;cleanRecoveryUrl();
-  recoveryTitle.textContent="새 비밀번호 설정";
-  recoveryDescription.textContent="새 비밀번호를 두 번 입력해 주세요.";
-  recoveryMessage.textContent="";recoveryForm.hidden=false;
-  recoverySubmit.disabled=false;recoveryReturn.disabled=false;
+  acceptRecovery(session.user.id);
  }else if(recoveryActive&&recoveryUserId&&!recoveryBusy&&(event==="SIGNED_OUT"||(event==="SIGNED_IN"&&session?.user?.id!==recoveryUserId))){
   recoveryFailed("복구 인증이 만료되었습니다. 관리자에게 새 복구 이메일을 요청하세요.");
  }
@@ -412,7 +437,7 @@ recoveryForm.addEventListener("submit",async event=>{
   if(error||data.session?.user?.id!==recoveryUserId){recoveryFailed("복구 인증이 만료되었습니다. 관리자에게 새 복구 이메일을 요청하세요.");return;}
   const result=await authClient.auth.updateUser({password});
   if(result.error){recoveryMessage.textContent="비밀번호를 저장하지 못했습니다. 학교의 비밀번호 규칙을 확인하거나 새 복구 이메일을 요청하세요.";return;}
-  recoverySaved=true;recoveryUserId=null;recoveryForm.reset();recoveryForm.hidden=true;
+  recoverySaved=true;recoveryUserId=null;forgetRecovery();recoveryForm.reset();recoveryForm.hidden=true;
   recoveryTitle.textContent="비밀번호 변경 완료";
   recoveryDescription.textContent="새 비밀번호가 저장되었습니다. 로그인 화면으로 돌아가 새 비밀번호로 로그인하세요.";
   recoveryMessage.textContent="";
@@ -425,8 +450,9 @@ recoveryReturn.addEventListener("click",async()=>{
  try{
   const {error}=await authClient.auth.signOut({scope:"local"});
   if(error)throw error;
-  cleanRecoveryUrl();clearTimeout(recoveryTimer);recoveryForm.reset();recoveryUserId=null;recoveryActive=false;
-  recoveryCard.hidden=true;selectLiveMode(null);
+  cleanRecoveryUrl();clearTimeout(recoveryTimer);forgetRecovery();recoveryForm.reset();recoveryUserId=null;recoveryActive=false;
+  // Reload with the ordinary login client, never the recovery-only client.
+  location.replace(location.pathname+location.search+location.hash);
  }catch{recoveryMessage.textContent="로그인 화면으로 돌아가지 못했습니다. 다시 시도하세요.";}
  finally{recoveryBusy=false;recoveryReturn.disabled=false;recoverySubmit.disabled=!recoveryUserId||recoverySaved;}
 });
@@ -1291,20 +1317,30 @@ document.getElementById("authSignout").addEventListener("click",async()=>{
 });
 const authStartup=(async()=>{
  try{
-  const {data:{session}}=await authClient.auth.getSession();
-  if(recoveryActive||recoveryLink){
-   // PASSWORD_RECOVERY can arrive just after SDK initialization resolves.
-   // Never sign out a recovery session in the normal startup cleanup.
-   if(!recoveryUserId)recoveryTimer=setTimeout(()=>{
+  const {data:{session},error}=await authClient.auth.getSession();
+  if(recoveryMode){
+   if(recoveryRestore){
+    // Resume only the same previously verified recovery session in this tab.
+    const {data,error:userError}=await authClient.auth.getUser();
+    if(!error&&!userError&&session?.user?.id===recoveryRestore.userId&&data.user?.id===recoveryRestore.userId)acceptRecovery(data.user.id);
+    else recoveryFailed("복구 인증이 만료되었습니다. 관리자에게 새 복구 이메일을 요청하세요.");
+    return;
+   }
+   if(recoveryUserId)return;
+   if(error||recoveryHash.has("error")||recoveryQuery.has("error")||recoveryHash.has("error_code")||recoveryQuery.has("error_code")){
+    cleanRecoveryUrl();recoveryFailed("복구 링크가 만료되었거나 인증에 실패했습니다. 관리자에게 새 복구 이메일을 요청하세요.");return;
+   }
+   // Allow the SDK's recovery notification to settle. Never time out a verified session.
+   recoveryTimer=setTimeout(()=>{
     if(recoveryActive&&!recoveryUserId&&!recoverySaved){
      cleanRecoveryUrl();
-     recoveryFailed("복구 링크가 만료되었거나 인증에 실패했습니다. 관리자에게 새 복구 이메일을 요청하세요.");
+     recoveryFailed("복구 인증을 확인하지 못했습니다. 새 복구 이메일을 요청하세요.");
     }
-   },3000);
-   else cleanRecoveryUrl();
+   },15000);
    return;
   }
-  if(session?.user)await authClient.auth.signOut();
+  // Startup should not revoke other sessions for the same account.
+  if(session?.user)await authClient.auth.signOut({scope:"local"});
  }catch{
   if(recoveryActive)recoveryFailed("복구 인증을 확인하지 못했습니다. 새 복구 이메일을 요청하세요.");
  }
