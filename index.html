@@ -239,6 +239,21 @@
 <button type="button" id="pilotBack" class="auth-submit" style="background:#eef1ff;color:#3659d9">로그인으로 돌아가기</button>
 </form>
  </section>
+ <section class="auth-card" id="recoveryCard" hidden>
+  <div class="auth-brand"><div class="auth-logo">A</div><div><strong>ATTENDO</strong><div style="font-size:10px;letter-spacing:1.4px;color:#98a2b3;margin-top:3px">SMART ATTENDANCE</div></div></div>
+  <h1 id="recoveryTitle">새 비밀번호 설정</h1>
+  <p class="auth-sub" id="recoveryDescription">비밀번호 복구 링크를 확인하고 있습니다.</p>
+  <form id="recoveryForm" hidden>
+   <label class="auth-field" for="recoveryPassword">새 비밀번호 (8자 이상)</label>
+   <input class="auth-input" id="recoveryPassword" type="password" autocomplete="new-password" minlength="8" required>
+   <label class="auth-field" for="recoveryConfirm">새 비밀번호 확인</label>
+   <input class="auth-input" id="recoveryConfirm" type="password" autocomplete="new-password" minlength="8" required>
+   <button class="auth-submit" id="recoverySubmit" type="submit" disabled>비밀번호 저장</button>
+  </form>
+  <div class="auth-message" id="recoveryMessage" role="status" aria-live="polite"></div>
+  <button type="button" id="recoveryReturn" class="live-mode-back" disabled>로그인으로 돌아가기</button>
+ </section>
+ <style>#recoveryCard[hidden],#recoveryForm[hidden]{display:none!important}</style>
 </div>
 <div class="auth-result" id="authResult" style="display:none">
  <section class="auth-result-card">
@@ -325,6 +340,11 @@
 /* ATTEND_AUTH_GATE_V1 */
 const SUPABASE_URL="https://iamefmxdcydltatykqvi.supabase.co";
 const SUPABASE_PUBLISHABLE_KEY="sb_publishable_vAcM08MB_92IZKLIgCwVvg_vjuZ11UD";
+// Read callback indicators before the SDK consumes the URL. They only select
+// the waiting screen; only PASSWORD_RECOVERY with a session enables saving.
+const recoveryHash=new URLSearchParams(location.hash.slice(1));
+const recoveryQuery=new URLSearchParams(location.search);
+const recoveryLink=recoveryHash.get("type")==="recovery"||recoveryQuery.get("type")==="recovery"||recoveryQuery.has("code")||recoveryHash.has("error")||recoveryQuery.has("error")||recoveryHash.has("error_code")||recoveryQuery.has("error_code");
 const authClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
 const authGate=document.getElementById("authGate");
 const authResult=document.getElementById("authResult");
@@ -332,6 +352,84 @@ const authForm=document.getElementById("authForm");
 const authMessage=document.getElementById("authMessage");
 const authSubmit=document.getElementById("authSubmit");
 function authError(message){authMessage.textContent=message;}
+// Recovery has its own UI and never enters a school role or attendance view.
+const recoveryCard=document.getElementById("recoveryCard");
+const recoveryForm=document.getElementById("recoveryForm");
+const recoveryTitle=document.getElementById("recoveryTitle");
+const recoveryDescription=document.getElementById("recoveryDescription");
+const recoveryMessage=document.getElementById("recoveryMessage");
+const recoverySubmit=document.getElementById("recoverySubmit");
+const recoveryReturn=document.getElementById("recoveryReturn");
+const recoveryPassword=document.getElementById("recoveryPassword");
+const recoveryConfirm=document.getElementById("recoveryConfirm");
+let recoveryActive=false,recoveryUserId=null,recoveryBusy=false,recoverySaved=false,recoveryTimer=null;
+function showRecovery(){
+ recoveryActive=true;
+ authGate.style.display="grid";authResult.style.display="none";
+ for(const id of ["liveModeHome","liveLoginCard","liveScanCard"])document.getElementById(id).hidden=true;
+ document.getElementById("liveScanFrame").removeAttribute("src");
+ recoveryCard.hidden=false;
+}
+function cleanRecoveryUrl(){
+ const url=new URL(location.href);
+ const hash=new URLSearchParams(url.hash.slice(1));
+ const callbackKeys=["access_token","refresh_token","expires_at","expires_in","token_type","type","code","error","error_code","error_description","provider_token","provider_refresh_token"];
+ if(callbackKeys.some(key=>hash.has(key)))url.hash="";
+ for(const key of callbackKeys)url.searchParams.delete(key);
+ if(url.href!==location.href)history.replaceState(history.state,"",url.pathname+url.search+url.hash);
+}
+function recoveryFailed(message){
+ showRecovery();clearTimeout(recoveryTimer);
+ recoveryUserId=null;recoveryForm.reset();recoveryForm.hidden=true;
+ recoverySubmit.disabled=true;recoveryReturn.disabled=false;
+ recoveryDescription.textContent="비밀번호 복구를 완료할 수 없습니다.";
+ recoveryMessage.textContent=message;
+}
+if(recoveryLink)showRecovery();
+// Keep this listener synchronous: calling Supabase again inside it can
+// block the SDK's auth lock. Network calls happen only in form handlers.
+authClient.auth.onAuthStateChange((event,session)=>{
+ if(recoveryLink&&recoveryActive&&event==="PASSWORD_RECOVERY"&&session?.user?.id){
+  clearTimeout(recoveryTimer);showRecovery();
+  recoveryUserId=session.user.id;recoverySaved=false;cleanRecoveryUrl();
+  recoveryTitle.textContent="새 비밀번호 설정";
+  recoveryDescription.textContent="새 비밀번호를 두 번 입력해 주세요.";
+  recoveryMessage.textContent="";recoveryForm.hidden=false;
+  recoverySubmit.disabled=false;recoveryReturn.disabled=false;
+ }else if(recoveryActive&&recoveryUserId&&!recoveryBusy&&(event==="SIGNED_OUT"||(event==="SIGNED_IN"&&session?.user?.id!==recoveryUserId))){
+  recoveryFailed("복구 인증이 만료되었습니다. 관리자에게 새 복구 이메일을 요청하세요.");
+ }
+});
+recoveryForm.addEventListener("submit",async event=>{
+ event.preventDefault();
+ if(!recoveryActive||!recoveryUserId||recoveryBusy||recoverySaved)return;
+ const password=recoveryPassword.value;
+ if(password.length<8||password!==recoveryConfirm.value){recoveryMessage.textContent="8자 이상이며 서로 일치하는 비밀번호를 입력하세요.";return;}
+ recoveryBusy=true;recoverySubmit.disabled=true;recoveryReturn.disabled=true;
+ recoveryMessage.textContent="비밀번호 저장 중...";
+ try{
+  const {data,error}=await authClient.auth.getSession();
+  if(error||data.session?.user?.id!==recoveryUserId){recoveryFailed("복구 인증이 만료되었습니다. 관리자에게 새 복구 이메일을 요청하세요.");return;}
+  const result=await authClient.auth.updateUser({password});
+  if(result.error){recoveryMessage.textContent="비밀번호를 저장하지 못했습니다. 학교의 비밀번호 규칙을 확인하거나 새 복구 이메일을 요청하세요.";return;}
+  recoverySaved=true;recoveryUserId=null;recoveryForm.reset();recoveryForm.hidden=true;
+  recoveryTitle.textContent="비밀번호 변경 완료";
+  recoveryDescription.textContent="새 비밀번호가 저장되었습니다. 로그인 화면으로 돌아가 새 비밀번호로 로그인하세요.";
+  recoveryMessage.textContent="";
+ }catch{recoveryMessage.textContent="연결 오류가 발생했습니다. 잠시 후 다시 시도하세요.";}
+ finally{recoveryBusy=false;recoverySubmit.disabled=!recoveryUserId||recoverySaved;recoveryReturn.disabled=false;}
+});
+recoveryReturn.addEventListener("click",async()=>{
+ if(!recoveryActive||recoveryBusy)return;
+ recoveryBusy=true;recoverySubmit.disabled=true;recoveryReturn.disabled=true;
+ try{
+  const {error}=await authClient.auth.signOut({scope:"local"});
+  if(error)throw error;
+  cleanRecoveryUrl();clearTimeout(recoveryTimer);recoveryForm.reset();recoveryUserId=null;recoveryActive=false;
+  recoveryCard.hidden=true;selectLiveMode(null);
+ }catch{recoveryMessage.textContent="로그인 화면으로 돌아가지 못했습니다. 다시 시도하세요.";}
+ finally{recoveryBusy=false;recoveryReturn.disabled=false;recoverySubmit.disabled=!recoveryUserId||recoverySaved;}
+});
 const pilotForm=document.getElementById("pilotForm");
 const pilotOpen=document.getElementById("pilotOpen");
 const pilotMessage=document.getElementById("pilotMessage");
@@ -1176,7 +1274,10 @@ async function showAuthenticatedUser(user){
  });await refreshRequests();
 }
 authForm.addEventListener("submit",async event=>{
- event.preventDefault();authError("");authSubmit.disabled=true;authSubmit.textContent="로그인 확인 중...";
+ event.preventDefault();if(recoveryActive)return;
+ authError("");authSubmit.disabled=true;authSubmit.textContent="로그인 확인 중...";
+ await authStartup;
+ if(recoveryActive){authSubmit.disabled=false;authSubmit.textContent="로그인";return;}
  const email=document.getElementById("authEmail").value.trim();
  const password=document.getElementById("authPassword").value;
  const {data,error}=await authClient.auth.signInWithPassword({email,password});
@@ -1188,9 +1289,25 @@ authForm.addEventListener("submit",async event=>{
 document.getElementById("authSignout").addEventListener("click",async()=>{
  await authClient.auth.signOut();authResult.style.display="none";authGate.style.display="grid";document.getElementById("studentAttendance").replaceChildren();selectLiveMode(null);
 });
-(async()=>{
- const {data:{session}}=await authClient.auth.getSession();
- if(session?.user) await authClient.auth.signOut();
+const authStartup=(async()=>{
+ try{
+  const {data:{session}}=await authClient.auth.getSession();
+  if(recoveryActive||recoveryLink){
+   // PASSWORD_RECOVERY can arrive just after SDK initialization resolves.
+   // Never sign out a recovery session in the normal startup cleanup.
+   if(!recoveryUserId)recoveryTimer=setTimeout(()=>{
+    if(recoveryActive&&!recoveryUserId&&!recoverySaved){
+     cleanRecoveryUrl();
+     recoveryFailed("복구 링크가 만료되었거나 인증에 실패했습니다. 관리자에게 새 복구 이메일을 요청하세요.");
+    }
+   },3000);
+   else cleanRecoveryUrl();
+   return;
+  }
+  if(session?.user)await authClient.auth.signOut();
+ }catch{
+  if(recoveryActive)recoveryFailed("복구 인증을 확인하지 못했습니다. 새 복구 이메일을 요청하세요.");
+ }
 })();
 const students=[
  {name:"김하늘",id:"DEMO-001",date:"2026-11-11",time:"08:42",status:"출석",recognition:"인정",initial:"하",color:"#e8efff"},
