@@ -222,12 +222,21 @@
    <input class="auth-input" id="authPassword" type="password" autocomplete="current-password" required placeholder="비밀번호">
    <button class="auth-submit" id="authSubmit" type="submit">로그인</button>
    <div class="auth-message" id="authMessage" role="alert"></div>
+   <button type="button" class="auth-text-link" id="resetOpen">비밀번호 찾기</button>
   </form>
-  <p class="auth-note">계정 발급 및 비밀번호 변경은 학교 관리자에게 문의하세요.</p>
+  <p class="auth-note" id="authLoginNote">계정 발급 및 가입 승인은 학교 관리자에게 문의하세요.</p>
+  <form id="resetRequestForm" hidden>
+   <label class="auth-field" for="resetRequestEmail">가입한 이메일</label>
+   <input class="auth-input" id="resetRequestEmail" type="email" required maxlength="254" autocomplete="email" placeholder="학교 계정 이메일">
+   <button class="auth-submit" id="resetRequestSubmit" type="submit">복구 이메일 보내기</button>
+   <div class="auth-message" id="resetRequestMessage" role="status" aria-live="polite"></div>
+   <button type="button" class="auth-text-link" id="resetRequestBack">로그인으로 돌아가기</button>
+  </form>
+  <style>.auth-text-link{display:block;margin:12px auto 0;padding:4px 8px;background:none;border:0;color:#4968e8;font-size:13px;font-weight:600;text-decoration:underline;text-underline-offset:3px}.auth-text-link:hover{color:#263a79}.auth-text-link:focus-visible{outline:2px solid #4968e8;outline-offset:3px}#authForm[hidden],#resetRequestForm[hidden],#pilotForm[hidden],#authLoginNote[hidden]{display:none!important}</style>
 <button type="button" id="pilotOpen" style="display:block;margin:14px auto 0;padding:4px 8px;background:none;border:0;color:#4968e8;font-size:13px;font-weight:600;text-decoration:underline;text-underline-offset:3px">학생 회원가입</button><style>#pilotOpen[hidden]{display:none!important}#pilotOpen:hover{color:#263a79}</style>
 <form id="pilotForm" hidden style="text-align:left">
 <h2>시범 운영 학생 회원가입</h2>
-<p class="auth-note">현재는 가상 정보로만 테스트하세요. 담당자 승인 후 이용할 수 있습니다. 이메일 소유권은 자동 인증되지 않습니다.</p>
+<p class="auth-note">학교에서 안내한 가입 코드로 신청하세요. 담당자가 신원과 이메일을 확인하고 계정을 활성화한 뒤 로그인할 수 있습니다. 최초 로그인 후 학생증 등록을 신청하세요. 현재는 가상 정보로 테스트하며 이메일 소유권은 자동 인증되지 않습니다.</p>
 <label class="auth-field" for="pilotName">이름</label><input class="auth-input" id="pilotName" required maxlength="80">
 <label class="auth-field" for="pilotNumber">학번</label><input class="auth-input" id="pilotNumber" required maxlength="40">
 <label class="auth-field" for="pilotEmail">이메일</label><input class="auth-input" id="pilotEmail" type="email" required maxlength="254" autocomplete="username">
@@ -461,17 +470,77 @@ const pilotOpen=document.getElementById("pilotOpen");
 const pilotMessage=document.getElementById("pilotMessage");
 const pilotSubmit=document.getElementById("pilotSubmit");
 const pilotValue=id=>document.getElementById(id).value;
-pilotOpen.addEventListener("click",()=>{authForm.hidden=true;pilotOpen.hidden=true;pilotForm.hidden=false;pilotMessage.textContent="";});
-document.getElementById("pilotBack").addEventListener("click",()=>{pilotForm.reset();pilotForm.hidden=true;authForm.hidden=false;pilotOpen.hidden=false;});
+const resetForm=document.getElementById("resetRequestForm");
+const resetEmail=document.getElementById("resetRequestEmail");
+const resetSubmit=document.getElementById("resetRequestSubmit");
+const resetMessage=document.getElementById("resetRequestMessage");
+const loginNote=document.getElementById("authLoginNote");
+const loginSub=document.querySelector("#liveLoginCard .auth-sub");
+const resetRedirect="https://seoyeonkim10.github.io/attend-ai/preview/admin-test.html";
+const resetCooldownKey="attendo-reset-request-after";
+let resetBusy=false,resetCooldown=0,resetTimer=null,resetViewId=0;
+try{resetCooldown=Number(window.sessionStorage.getItem(resetCooldownKey))||0;}catch{}
+function updateResetButton(){
+ clearTimeout(resetTimer);
+ const remaining=Math.ceil((resetCooldown-Date.now())/1000);
+ resetSubmit.disabled=resetBusy||remaining>0;
+ resetSubmit.textContent=resetBusy?"요청 중...":remaining>0?"다시 요청 ("+remaining+"초)":"복구 이메일 보내기";
+ if(remaining>0&&!resetForm.hidden)resetTimer=setTimeout(updateResetButton,1000);
+}
+function showLoginView(view){
+ resetViewId++;
+ const isReset=view==="reset",isPilot=view==="pilot";
+ authForm.hidden=isReset||isPilot;
+ pilotForm.hidden=!isPilot;resetForm.hidden=!isReset;
+ pilotOpen.hidden=liveMode!=="student"||isReset||isPilot;
+ loginNote.hidden=isReset||isPilot;
+ document.getElementById("liveLoginTitle").textContent=isReset?"비밀번호 찾기":isPilot?"학생 회원가입":(({student:"학생",teacher:"교사",admin:"관리자"}[liveMode]||"")+" 로그인");
+ loginSub.textContent=isReset?"계정에 등록된 이메일로 복구 링크를 요청하세요.":isPilot?"학교 관리자 승인 후 이용할 수 있습니다.":"학교에서 발급받은 계정으로 로그인하세요.";
+ resetMessage.textContent="";resetForm.reset();
+ if(isReset){
+  resetEmail.value=document.getElementById("authEmail").value.trim();
+  document.getElementById("authPassword").value="";
+  updateResetButton();resetEmail.focus();
+ }else clearTimeout(resetTimer);
+}
+document.getElementById("resetOpen").addEventListener("click",()=>{
+ if(recoveryActive||authSubmit.disabled)return;
+ showLoginView("reset");
+});
+document.getElementById("resetRequestBack").addEventListener("click",()=>{
+ if(resetEmail.value.trim())document.getElementById("authEmail").value=resetEmail.value.trim();
+ showLoginView("login");
+});
+resetForm.addEventListener("submit",async event=>{
+ event.preventDefault();
+ if(resetBusy||resetForm.hidden||recoveryActive||Date.now()<resetCooldown)return;
+ const email=resetEmail.value.trim();
+ if(!email||!resetEmail.checkValidity())return;
+ const viewId=resetViewId;resetBusy=true;resetCooldown=Date.now()+60000;
+ try{window.sessionStorage.setItem(resetCooldownKey,String(resetCooldown));}catch{}
+ updateResetButton();resetMessage.textContent="복구 이메일 요청 중...";
+ try{
+  await authStartup;
+  if(recoveryActive)return;
+  // Do not disclose whether an email address has an account or is authorized.
+  await authClient.auth.resetPasswordForEmail(email,{redirectTo:resetRedirect});
+  if(viewId===resetViewId)resetMessage.textContent="등록된 계정이며 이메일 발송이 가능하면 복구 링크를 받을 수 있습니다. 받은편지함과 스팸함을 확인하세요. 메일이 오지 않으면 발송 제한이 풀린 뒤 다시 요청하거나 학교 관리자에게 문의하세요.";
+ }catch{
+  if(viewId===resetViewId)resetMessage.textContent="요청을 확인하지 못했습니다. 잠시 후 다시 시도하거나 학교 관리자에게 문의하세요.";
+ }finally{resetBusy=false;updateResetButton();}
+});
+pilotOpen.addEventListener("click",()=>{if(authSubmit.disabled)return;showLoginView("pilot");pilotMessage.textContent="";});
+document.getElementById("pilotBack").addEventListener("click",()=>{pilotForm.reset();showLoginView("login");});
 pilotForm.addEventListener("submit",async event=>{
  event.preventDefault();
+ if(pilotSubmit.disabled||pilotForm.hidden||recoveryActive)return;
  if(pilotValue("pilotPassword")!==pilotValue("pilotConfirm")){pilotMessage.textContent="비밀번호가 일치하지 않습니다.";return;}
  pilotSubmit.disabled=true;pilotMessage.textContent="가입 요청 중...";
  try{
  const response=await fetch(SUPABASE_URL+"/functions/v1/register-pilot-student",{method:"POST",headers:{"Content-Type":"application/json","apikey":SUPABASE_PUBLISHABLE_KEY},body:JSON.stringify({name:pilotValue("pilotName"),student_number:pilotValue("pilotNumber"),email:pilotValue("pilotEmail"),password:pilotValue("pilotPassword"),signup_code:pilotValue("pilotCode")})});
  const result=await response.json();
  pilotMessage.textContent=typeof result.message==="string"?result.message:"가입 요청을 처리하지 못했습니다.";
- if(response.status===201){pilotForm.reset();pilotMessage.textContent="가입 완료. 담당자 승인 후 로그인할 수 있습니다. 학생증 등록은 현재 관리자에게 요청하세요.";}
+ if(response.status===201){pilotForm.reset();pilotMessage.textContent="가입 신청이 접수되었습니다. 담당자가 신원과 이메일을 확인하고 승인하면 로그인할 수 있습니다. 최초 로그인 후 학생증 등록을 신청하세요.";}
  }catch{pilotMessage.textContent="서버 연결 실패. 잠시 후 다시 시도하세요.";}
  finally{pilotSubmit.disabled=false;}
 });
@@ -1190,14 +1259,14 @@ async function studentBarcodeGate(panel,user){
  return false;
 }
 let liveMode=null;
-function selectLiveMode(mode){liveMode=mode;document.getElementById("liveModeHome").hidden=!!mode;document.getElementById("liveLoginCard").hidden=!["student","teacher","admin"].includes(mode);document.getElementById("liveScanCard").hidden=mode!=="scan";const frame=document.getElementById("liveScanFrame");if(mode==="scan")frame.src="./device-check-in.html";else frame.removeAttribute("src");document.getElementById("liveLoginTitle").textContent=({student:"학생",teacher:"교사",admin:"관리자"}[mode]||"")+" 로그인";document.getElementById("pilotForm").hidden=true;document.getElementById("authForm").hidden=false;document.getElementById("pilotOpen").hidden=mode!=="student";document.getElementById("authPassword").value="";authError("");}
-document.querySelectorAll("[data-live-mode]").forEach(b=>b.onclick=()=>selectLiveMode(b.dataset.liveMode));document.querySelectorAll(".live-mode-back").forEach(b=>b.onclick=()=>selectLiveMode(null));
+function selectLiveMode(mode){liveMode=mode;document.getElementById("liveModeHome").hidden=!!mode;document.getElementById("liveLoginCard").hidden=!["student","teacher","admin"].includes(mode);document.getElementById("liveScanCard").hidden=mode!=="scan";const frame=document.getElementById("liveScanFrame");if(mode==="scan")frame.src="./device-check-in.html";else frame.removeAttribute("src");showLoginView("login");pilotForm.reset();pilotMessage.textContent="";document.getElementById("authPassword").value="";authError("");}
+document.querySelectorAll("[data-live-mode]").forEach(b=>b.onclick=()=>selectLiveMode(b.dataset.liveMode));document.querySelectorAll(".live-mode-back:not(#recoveryReturn)").forEach(b=>b.onclick=()=>{if(!recoveryActive&&!authSubmit.disabled)selectLiveMode(null);});
 async function showAuthenticatedUser(user){
  authError("");
  const {data:profile,error}=await authClient.from("profiles").select("role,display_name,is_active,is_school_admin").eq("id",user.id).maybeSingle();
  if(error){authError("계정은 인증됐지만 학교 프로필을 확인하지 못했어요. 관리자에게 계정 등록과 profiles 조회 권한을 확인해 달라고 요청하세요.");await authClient.auth.signOut();return;}
  if(!profile||profile.is_active!==true||!["student","teacher","admin"].includes(profile.role)){
-  authError("학교에 등록된 활성 계정을 찾지 못했어요. 학교 관리자에게 계정 등록 상태를 확인해 달라고 요청하세요.");
+  authError("학교 계정이 아직 승인되지 않았거나 비활성 상태입니다. 신규 가입자는 담당자 승인 후 로그인하고, 기존 계정은 학교 관리자에게 등록 상태를 확인해 주세요.");
   await authClient.auth.signOut();return;
  }
  const matches=liveMode==="student"?profile.role==="student":liveMode==="teacher"?profile.role==="teacher":liveMode==="admin"?(profile.role==="admin"||profile.is_school_admin===true):false;
